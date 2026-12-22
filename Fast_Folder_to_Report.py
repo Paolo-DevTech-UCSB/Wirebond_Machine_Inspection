@@ -54,8 +54,7 @@ print("#  Starting Model Processing#")
 print("#############################")
 
 for module in modules:
-   # print("fast folder report:/n", Text_Report.check_module_completeness(module))
-    if Text_Report.check_module_completeness(module):
+    if not Text_Report.check_module_completeness(module):
         evaluate_module(module)
 
 Text_Report.Main()
