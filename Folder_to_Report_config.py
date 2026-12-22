@@ -24,6 +24,14 @@ CONFIG = {
     # Only crops in these folders are sent to the model.
     "GRADED_FOLDERS": ["Default", "Guard-ring", "Cal-dot"],
 
+    # A module is red in the table from this many detections that are not three_bonds,
+    # per 100 images. Lower it to see more red.
+    "RED_PER_100_IMAGES": 20,
+    # Modules graded longer ago than this are left out of the table (nothing is deleted).
+    "TABLE_DAYS": 30,
+    # At most this many modules are listed, newest first.
+    "TABLE_ROWS": 40,
+
     "MODEL_PATH": os.path.join(REPO_DIR, "runs", "detect", "train-12", "weights", "best.pt"),
 }
 
@@ -35,11 +43,18 @@ CLASS_NAMES = {
     4: "three_bonds",
 }
 
+# Reason given for a healthy photo that was not graded. Any other reason means the file is bad.
+UNRECOGNIZED = "name or centre not recognised, see the Unprocessed folder"
+
 INPUT_ROOT = os.path.join(CONFIG["BASE_DIR"], CONFIG["INPUT_DIR"])
 PROCESSED_ROOT = os.path.join(CONFIG["BASE_DIR"], CONFIG["PROCESSED_DIR"])
 REPORT_ROOT = os.path.join(CONFIG["BASE_DIR"], CONFIG["REPORT_DIR"])
 REVIEW_ROOT = os.path.join(CONFIG["BASE_DIR"], CONFIG["REVIEW_DIR"])
 REPORT_NAME = "module_report.txt"
+
+
+def review_dir(module):
+    return os.path.join(REVIEW_ROOT, f"{module}_photos_need_review")
 
 
 def move_into_place(src, dst):

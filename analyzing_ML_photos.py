@@ -1,9 +1,11 @@
-"""Copy every image with a possible defect into the Images_To_Review folder."""
+"""Fill Images_To_Review with every possible defect and every notch image, and open its folders."""
 import logging
 import os
 import shutil
 
-from Folder_to_Report_config import CLASS_NAMES, REPORT_NAME, REPORT_ROOT, REVIEW_ROOT
+from Folder_to_Report_config import (CLASS_NAMES, CONFIG, PROCESSED_ROOT, REPORT_NAME, REPORT_ROOT,
+                                     list_files, review_dir)
+import Text_Report
 from Text_Report import get_all_report_file_paths
 
 log = logging.getLogger("wirebond")
@@ -31,22 +33,76 @@ def _copy_if_changed(src, dst):
     return 1
 
 
-def organize_images():
+def collect_module(module):
+    """Copy one module's review images. Returns how many were new."""
     copied = 0
-    for report in get_all_report_file_paths():
-        module_dir = os.path.dirname(report)
-        module = os.path.basename(module_dir)
-        try:
-            images = find_problem_images(report)
-            if not images:
-                continue
-            out_dir = os.path.join(REVIEW_ROOT, f"{module}_photos_need_review")
+    module_dir = os.path.join(REPORT_ROOT, module)
+    report = os.path.join(module_dir, REPORT_NAME)
+    try:
+        # The model does not grade notch images, so a person has to look at all of them.
+        notch_dir = os.path.join(PROCESSED_ROOT, module, "Notch")
+        sources = [os.path.join(notch_dir, name) for name in list_files(notch_dir)
+                   if name.lower().endswith(".png")]
+        sources += [os.path.join(module_dir, name) for name in find_problem_images(report)]
+        if sources:
+            out_dir = review_dir(module)
             os.makedirs(out_dir, exist_ok=True)
             _copy_if_changed(report, os.path.join(out_dir, REPORT_NAME))
-            for name in images:
-                src = os.path.join(module_dir, name)
+            for src in sources:
                 if os.path.exists(src):
-                    copied += _copy_if_changed(src, os.path.join(out_dir, name))
-        except OSError as e:
-            log.error("%s: could not copy review images: %s", module, e)
-    log.info("Images copied for review: %d", copied)
+                    copied += _copy_if_changed(src, os.path.join(out_dir, os.path.basename(src)))
+    except OSError as e:
+        log.error("%s: could not copy review images: %s", module, e)
+    return copied
+
+
+def organize_images():
+    copied = sum(collect_module(os.path.basename(os.path.dirname(report)))
+                 for report in get_all_report_file_paths())
+    if copied:      # images of newly graded modules were already collected one by one
+        log.info("Missing review images added: %d", copied)
+
+
+def find_module(answer, listed, modules):
+    """The module meant by a row number, or by any part of a name that fits only one module."""
+    if answer in map(str, range(1, len(listed) + 1)):      # "0002" is part of a name, not row 2
+        return listed[int(answer) - 1]
+    matches = [m for m in modules if answer.upper() in m.upper()]
+    return matches[0] if len(matches) == 1 else None
+
+
+def open_review_folders(listed, page_open=False):
+    """Let the user open review folders by row number until they press Enter."""
+    listed = list(listed)
+    modules = [os.path.basename(os.path.dirname(p)) for p in get_all_report_file_paths()]
+    print("\nOpen a review folder: type its row number (or part of any module name).\n"
+          + ("Press Enter to finish. This also stops the browser page." if page_open else
+             "Type m to show more modules. Press Enter to finish."))
+    while True:
+        try:
+            answer = input("Open: ").strip()
+        except EOFError:
+            return
+        if not answer:
+            return
+        if answer.lower() == "m":
+            more = [r for r in Text_Report.load_rows() if r["module"] not in listed][:CONFIG["TABLE_ROWS"]]
+            for number, row in enumerate(more, len(listed) + 1):
+                row["number"] = number
+            listed += [row["module"] for row in more]
+            if more:
+                Text_Report.print_rows(more)
+            else:
+                print("  All modules are already listed.")
+            continue
+        module = find_module(answer, listed, modules)
+        if module is None:
+            print("  No single module matches that.")
+        elif not os.path.isdir(review_dir(module)):
+            print(f"  {module} has no images to review.")
+        else:
+            print(f"  Opening {module}")
+            try:
+                os.startfile(review_dir(module))
+            except OSError as e:
+                print(f"  Could not open it: {e}")

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wirebond inspector</title>
+<style>
+:root { color-scheme: dark }
+body { background: #111; color: #ccc; font: 14px Consolas, monospace; margin: 24px }
+h1 { font-size: 22px; margin: 0 0 12px }
+#status { font-size: 16px }
+#bar { height: 14px; background: #2a2a2a; margin: 8px 0; max-width: 700px }
+#fill { height: 100%; width: 0; background: #00d75f; transition: width .5s }
+#offline { background: #5f0000; color: #fff; padding: 10px 14px; margin-bottom: 12px }
+details { margin: 14px 0 }
+summary { cursor: pointer }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 18px; margin: 8px 0 }
+dd { margin: 0 }
+#hint { color: #00ff00; font-weight: bold; margin: 20px 0 10px }
+input, button.more { font: inherit; color: inherit; background: #222; border: 1px solid #555; padding: 6px 12px }
+button.more { margin: 14px 10px 14px 0; color: #00ff00; cursor: pointer }
+#scroll { overflow-x: auto; margin-top: 12px }
+table { border-collapse: collapse }
+th { background: #222; text-align: left }
+th, td { padding: 4px 12px; white-space: nowrap; border-bottom: 1px solid #2a2a2a }
+button.open { all: unset; cursor: pointer; text-decoration: underline }
+button.open:hover { background: #333 }
+button.open:focus-visible { outline: 2px solid #00ff00 }
+.red { color: #ff5555 } .green { color: #55ff55 } .zero { color: #777 }
+.debris { color: #ffff5f } .disfigured { color: #00ffff } .missing { color: #ff5fff }
+.tape { color: #ff8700 } .corrupted { color: #8787ff } .unrecognized { color: #00afff }
+</style>
+</head>
+<body>
+<div id="offline" hidden>The pipeline window is closed, so folders cannot be opened. Double-click Start.bat to start it again.</div>
+<h1>Wirebond inspector</h1>
+<div id="status" role="status">Loading...</div>
+<div id="bar" hidden><div id="fill"></div></div>
+<div id="problems"></div>
+<details open><summary>What the columns mean</summary><dl id="legend"></dl></details>
+<p id="hint">Click a module name to open its photos to review in File Explorer.</p>
+<input id="search" type="search" placeholder="Find a module" aria-label="Find a module">
+<div id="scroll"><table><thead><tr id="head"></tr></thead><tbody id="body"></tbody></table></div>
+<button class="more" id="more">Show more</button><button class="more" id="all">Show all</button>
+<span id="count"></span>
+<script>
+const $ = id => document.getElementById(id);
+let data = null, version = -1, shown = 0, lastProblems = "";
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+async function openFolder(module) {
+  try {
+    const r = await fetch("/open", {method: "POST", headers: {"X-Wirebond": "1"}, body: JSON.stringify({module})});
+    if (!r.ok) alert("Could not open the review folder for " + module);
+  } catch { $("offline").hidden = false; }
+}
+
+function cell(row, title, key) {
+  const td = el("td");
+  if (data.tags.includes(title)) {
+    td.textContent = row[key];
+    td.className = row[key] ? title : "zero";
+  } else if (key === "module" && row.has_review) {
+    const b = el("button", row.module, "open");
+    b.onclick = () => openFolder(row.module);
+    td.append(b);
+  } else if (title === "flags") {
+    row.flags.split(", ").forEach((flag, i) => td.append(i ? ", " : "", el("span", flag, flag)));
+  } else td.textContent = row[key];
+  return td;
+}
+
+function draw() {
+  const find = $("search").value.trim().toUpperCase();
+  const rows = data.rows.filter(r => r.module.toUpperCase().includes(find));
+  $("body").replaceChildren(...rows.slice(0, shown).map(row => {
+    const tr = el("tr", undefined, row.level);
+    tr.append(...data.columns.map(([title, key]) => cell(row, title, key)));
+    return tr;
+  }));
+  $("more").hidden = $("all").hidden = rows.length <= shown;
+  $("count").textContent = `Newest first. Showing ${Math.min(shown, rows.length)} of ${rows.length} modules.`;
+}
+
+async function loadTable() {
+  data = await (await fetch("/table")).json();
+  shown = shown || data.page_size;
+  $("head").replaceChildren(...data.columns.map(([title]) => el("th", title, data.tags.includes(title) ? title : "")));
+  const legend = data.legend.concat([
+    ["Red row", `${data.red_limit} or more 'other' per 100 images`, "red"],
+    ["Green row", "only normal bonds, and every photo was graded", "green"]]);
+  $("legend").replaceChildren(...legend.flatMap(([title, text, cls]) =>
+    [el("dt", title, cls || (data.tags.includes(title) ? title : "")), el("dd", text)]));
+  draw();
+}
+
+function drawProblems(p) {
+  const text = JSON.stringify(p);
+  if (text === lastProblems) return;
+  lastProblems = text;
+  $("problems").replaceChildren(...[
+    ["failed", "Modules that failed (tried again next run)", "red"],
+    ["corrupted", "Corrupted photos (retake or re-send them)", "corrupted"],
+    ["unrecognized", "Unrecognized photos (not damaged, but not graded)", "unrecognized"],
+  ].filter(([key]) => p[key].length).map(([key, title, cls]) => {
+    const d = el("details");
+    d.append(el("summary", `${title}: ${p[key].length}`, cls), ...p[key].map(line => el("div", line)));
+    return d;
+  }));
+}
+
+async function poll() {
+  try {
+    const s = await (await fetch("/state")).json();
+    $("offline").hidden = true;
+    const p = s.progress;
+    $("bar").hidden = !p;
+    if (p) {
+      $("fill").style.width = p.percent + "%";
+      $("status").textContent = `${p.percent}% - ${p.left} left, done around ${p.done_at} - module ${p.index} of ${p.total}: ${p.module}`;
+    } else $("status").textContent = s.status;
+    document.title = p ? `${p.percent}% - Wirebond inspector` : "Wirebond inspector";
+    drawProblems(s.problems);
+    if (s.version !== version) { await loadTable(); version = s.version; }
+  } catch { $("offline").hidden = false; }
+  setTimeout(poll, 1000);
+}
+
+$("more").onclick = () => { shown += data.page_size; draw(); };
+$("all").onclick = () => { shown = data.rows.length; draw(); };
+$("search").oninput = () => data && draw();
+poll();
+</script>
+</body>
+</html>

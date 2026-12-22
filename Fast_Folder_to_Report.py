@@ -11,8 +11,9 @@ from logging.handlers import RotatingFileHandler
 
 import analyzing_ML_photos
 import Text_Report
+from Dashboard import Dashboard
 from copying_photo_folders import sync_photo_folders
-from Folder_to_Report_config import CONFIG, INPUT_ROOT, PROCESSED_ROOT, REPORT_ROOT, list_dirs
+from Folder_to_Report_config import CONFIG, INPUT_ROOT, PROCESSED_ROOT, REPORT_ROOT, UNRECOGNIZED, list_dirs
 from Image_Preprocessor import preprocess_module
 from Module_Reports_Singles import evaluate_module, get_model, needs_grading, plan_module
 from Progress import SECONDS_MODEL_LOAD, ConsoleHandler, Progress, clock_after, format_time
@@ -36,7 +37,7 @@ def setup_logging():
 def run_step(name, step):
     """Run a step that the rest of the pipeline can live without."""
     try:
-        step()
+        return step()
     except Exception:
         log.exception("%s failed, carrying on", name)
 
@@ -55,11 +56,12 @@ def plan_work():
     return work, failed
 
 
-def process_modules():
-    """Returns ({module: {photo: reason}}, {module: error})."""
-    log.info("Checking which modules need work...")
+def process_modules(dashboard):
+    """Returns ({module: {photo: reason}}, {module: error}, number of modules graded)."""
+    dashboard.status = "Checking which modules need work..."
+    log.info(dashboard.status)
     work, failed = plan_work()
-    bad_photos = {}
+    bad_photos, graded = {}, 0
     progress = Progress(work)
     to_grade = {m: grade for m, (_, grade) in work.items() if grade}
     if to_grade:
@@ -68,6 +70,7 @@ def process_modules():
                  sum(crop for crop, _ in work.values()), sum(to_grade.values()))
         log.info("Estimated time: about %s (done around %s)\n",
                  format_time(estimate), clock_after(estimate))
+        dashboard.status = f"{len(to_grade)} modules to grade, about {format_time(estimate)}. Loading the model..."
         log.info("Loading the model...")
         get_model_or_exit()
     else:
@@ -77,6 +80,8 @@ def process_modules():
     if console:
         console.progress = progress
     progress.start()
+    if work:
+        dashboard.progress = progress
     try:
         for module in work:
             start = time.time()
@@ -87,6 +92,8 @@ def process_modules():
                     bad_photos[module] = skipped
                 if needs_grading(module):
                     skipped = evaluate_module(module, skipped, progress.graded)
+                    graded += 1
+                    analyzing_ML_photos.collect_module(module)
                     if skipped:
                         bad_photos[module] = skipped
                     log.info("%s: %d new crops, done in %s", module, made,
@@ -95,13 +102,15 @@ def process_modules():
                 log.exception("%s: failed, moving on to the next module", module)
                 failed[module] = f"{type(e).__name__}: {e}"
             progress.end_module()
+            dashboard.refresh(bad_photos, failed)
     finally:
+        dashboard.progress = None
         progress.clear()
         if console:
             console.progress = None
     if to_grade:
         log.info("Grading finished in %s", format_time(time.time() - progress.started))
-    return bad_photos, failed
+    return bad_photos, failed, graded
 
 
 def get_model_or_exit():
@@ -114,11 +123,18 @@ def get_model_or_exit():
 
 
 def print_problems(bad_photos, failed):
-    if bad_photos:
-        log.warning("\nPHOTOS THAT COULD NOT BE USED (retake or re-send them):")
-        for module, photos in bad_photos.items():
-            for name, reason in sorted(photos.items()):
-                log.warning("  %s / %s - %s", module, name, reason)
+    photos = [(module, name, reason) for module, found in bad_photos.items()
+              for name, reason in sorted(found.items())]
+    corrupted = [p for p in photos if p[2] != UNRECOGNIZED]
+    unrecognized = [p for p in photos if p[2] == UNRECOGNIZED]
+    if corrupted:
+        log.warning("\nCORRUPTED PHOTOS (retake or re-send them):")
+        for photo in corrupted:
+            log.warning("  %s / %s - %s", *photo)
+    if unrecognized:
+        log.warning("\nUNRECOGNIZED PHOTOS (not damaged, but not graded; they are in the Unprocessed folder):")
+        for module, name, _ in unrecognized:
+            log.warning("  %s / %s", module, name)
     if failed:
         log.error("\nMODULES THAT FAILED (they are tried again next run):")
         for module, reason in failed.items():
@@ -132,11 +148,29 @@ def main():
         os.makedirs(folder, exist_ok=True)
     setup_logging()
 
+    dashboard = Dashboard()
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()    # False when nobody is watching
+    url = run_step("Dashboard page", dashboard.start) if interactive else None
+    if url:
+        log.info("The results are shown in your browser: %s\nKeep this window open while you use the page.\n", url)
+        listed = [row["module"] for row in dashboard.rows]
+    else:
+        listed = run_step("Report table", Text_Report.Main)
+
+    dashboard.status = "Copying new photos from the Pi folder..."
     run_step("Copying photos from the Pi folder", sync_photo_folders)
-    bad_photos, failed = process_modules()
-    run_step("Report table", Text_Report.Main)
+    bad_photos, failed, graded = process_modules(dashboard)
+    dashboard.status = "Collecting images to review..."
     run_step("Collecting images to review", analyzing_ML_photos.organize_images)
+    if url:
+        run_step("Dashboard refresh", lambda: dashboard.refresh(bad_photos, failed))
+        listed = [row["module"] for row in dashboard.rows]
+    elif graded:
+        listed = run_step("Report table", Text_Report.Main)
+    dashboard.status = f"Finished. Modules graded in this run: {graded}"
     print_problems(bad_photos, failed)
+    if listed and interactive:
+        analyzing_ML_photos.open_review_folders(listed, page_open=bool(url))
     return 1 if failed else 0
 
 

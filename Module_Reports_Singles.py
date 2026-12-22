@@ -5,7 +5,7 @@ from collections import defaultdict
 from functools import lru_cache
 
 from Folder_to_Report_config import (CLASS_NAMES, CONFIG, PROCESSED_ROOT, REPORT_NAME,
-                                     REPORT_ROOT, list_files, move_into_place)
+                                     REPORT_ROOT, UNRECOGNIZED, list_files, move_into_place)
 from Image_Preprocessor import (BadPhoto, classify_from_filename, is_usable, load_photo,
                                 photos_to_crop)
 
@@ -83,12 +83,14 @@ def build_report(module, detections, skipped):
             counts[cls_id] += 1
             by_class[cls_id][img].append(box)
 
+    unrecognized = sum(reason == UNRECOGNIZED for reason in skipped.values())
     lines = [
         "MODULE REPORT",
         f"Module ID: {module}",
         f"Total images: {len(detections)}",
         f"Total detections: {sum(counts.values())}",
-        f"Skipped images: {len(skipped)}",
+        f"Corrupted images: {len(skipped) - unrecognized}",
+        f"Unrecognized images: {unrecognized}",
         "",
         "Class Counts:",
     ]
@@ -112,7 +114,7 @@ def build_report(module, detections, skipped):
     if not any_overlap:
         lines.append("  (none)")
 
-    lines += ["", "Skipped images (not graded):"]
+    lines += ["", "Images not graded:"]
     lines += [f"  {img} - {reason}" for img, reason in sorted(skipped.items())] or ["  (none)"]
     return "\n".join(lines) + "\n"
 
@@ -126,7 +128,7 @@ def evaluate_module(module, skipped=None, on_photo=lambda: None):
     skipped = dict(skipped or {})
     for name in list_files(os.path.join(PROCESSED_ROOT, module, "Unprocessed")):
         if name.lower().endswith(".png"):
-            skipped[name] = "name or centre not recognised, see the Unprocessed folder"
+            skipped[name] = UNRECOGNIZED
     model = get_model()
     out_dir = os.path.join(REPORT_ROOT, module)
     os.makedirs(out_dir, exist_ok=True)

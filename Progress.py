@@ -75,6 +75,15 @@ class Progress:
     def graded(self):
         self.advance(SECONDS_PER_GRADE)
 
+    def snapshot(self):
+        """The current progress for the dashboard page."""
+        with self.lock:
+            total = sum(self.work.values())
+            eta = self.eta()
+            return {"percent": int(100 * (self.finished + self.current) / total) if total else 100,
+                    "left": format_time(eta), "done_at": clock_after(eta),
+                    "module": self.module, "index": self.index, "total": len(self.work)}
+
     def draw(self):
         if not self.visible:
             return
