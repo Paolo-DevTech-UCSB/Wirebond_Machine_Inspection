@@ -1,3 +1,23 @@
+HOW TO RUN: double-click Start.bat
+
+What it does, one module at a time:
+  1. copying_photo_folders.py    copies new module folders from the Pi folder, and fetches late or cut-off photos
+  2. Image_Preprocessor.py       checks each photo, finds the centre and saves a 600x600 crop
+  3. Module_Reports_Singles.py   runs the YOLO model and writes module_report.txt
+  4. Text_Report.py              prints the overview table
+  5. analyzing_ML_photos.py      copies images with possible defects to Images_To_Review
+Fast_Folder_to_Report.py runs these steps. All folders and the model path are in Folder_to_Report_config.py.
+
+- Bad photos are skipped, listed at the end of the run and in the module's report. Re-send a good copy and
+  run again: the module is graded again with it.
+- Closing the window is safe. The next run carries on where it stopped.
+- To force a module to be graded again, delete its module_report.txt.
+- Errors are saved in pipeline.log, in the Wirebond_Inspector folder on the Desktop.
+- Tests: venv310\Scripts\python.exe -m unittest discover tests
+
+----------------------------------------------
+OLDER NOTES
+
 This Repo Hosts the full controls of managing and training the Wirebond Machine Inspection, running on tensor flow.
 
 

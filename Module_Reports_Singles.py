@@ -1,139 +1,138 @@
+"""Run the YOLO model on a module's crops and write its text report."""
+import logging
 import os
-from ultralytics import YOLO
 from collections import defaultdict
-from preprocess.Folder_Builder import get_module_paths
-from Folder_to_Report_config import CONFIG
+from functools import lru_cache
 
-from Boundry_Matching import main as boundary_matcher
+from Folder_to_Report_config import (CLASS_NAMES, CONFIG, PROCESSED_ROOT, REPORT_NAME,
+                                     REPORT_ROOT, list_files)
+from Image_Preprocessor import BadPhoto, load_photo
 
-MODEL_PATH = r"C:\Users\hep\Documents\GitHub\Wirebond-Inspector\runs\detect\train-12\weights\best.pt"
+log = logging.getLogger("wirebond")
 
-def evaluate_module(module_id):
+THREE_BONDS = 4
 
-    model = YOLO(MODEL_PATH)
 
-    module_input, module_output = get_module_paths(module_id)
-    default_folder = module_output["Default"]
-    guardring_folder = module_output["Guard-ring"]
-    caldot_folder = module_output["Cal-dot"]
+@lru_cache(maxsize=1)
+def get_model():
+    """Load the model once, and only when there is something to grade."""
+    path = CONFIG["MODEL_PATH"]
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"Model file not found: {path}")
+    from ultralytics import YOLO
+    return YOLO(path)
 
-    report_root = os.path.join(
-        CONFIG["BASE_DIR"],
-        CONFIG["REPORT_DIR"],
-        module_id
-    )
-    os.makedirs(report_root, exist_ok=True)
 
-    image_paths = []
-    for folder in (default_folder, guardring_folder, caldot_folder):
-        if not os.path.isdir(folder):
-            continue
+def report_path(module):
+    return os.path.join(REPORT_ROOT, module, REPORT_NAME)
 
-        image_paths.extend(
-            os.path.join(folder, f)
-            for f in os.listdir(folder)
-            if f.lower().endswith((".png", ".jpg", ".jpeg"))
-        )
 
-    image_paths = sorted(set(image_paths))
+def graded_crops(module):
+    """{path: stat} for every crop the model should look at."""
+    crops = {}
+    for folder in CONFIG["GRADED_FOLDERS"]:
+        root = os.path.join(PROCESSED_ROOT, module, folder)
+        for name, st in list_files(root).items():
+            if name.lower().endswith((".png", ".jpg", ".jpeg")):
+                crops[os.path.join(root, name)] = st
+    return crops
 
-    if not image_paths:
-        print(f"No images found in Default/Guard-ring/Cal-dot folders for module {module_id}")
-        return
 
-    print(f"\n=== Evaluating Module {module_id} ===")
-    print(f"Images found: {len(image_paths)}")
+def needs_grading(module):
+    """True if there is no report yet, or a crop was made after the report."""
+    crops = graded_crops(module)
+    if not crops:
+        return False
+    if not os.path.isfile(report_path(module)):
+        return True
+    return max(st.st_mtime for st in crops.values()) > os.path.getmtime(report_path(module))
 
-    CLASS_NAMES = {
-        0: "debris",
-        1: "disfigured_bond",
-        2: "missing_bond",
-        3: "tape_in_hole",
-        4: "three_bonds"
-    }
 
-    class_counts = defaultdict(int)
-    class_to_images = defaultdict(list)
-    detections_by_image = {}
+def boxes_overlap(a, b):
+    return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
 
-    for img_path in image_paths:
-        img_name = os.path.basename(img_path)
-        results = model(img_path)
 
-        # Save annotated image
-        results[0].save(os.path.join(report_root, img_name))
+def grade_image(model, path, out_dir):
+    """Save the annotated image and return [(class_id, [x1, y1, x2, y2]), ...]."""
+    load_photo(path, min_size=(1, 1))       # clear error for damaged crops
+    result = model(path, verbose=False)[0]
+    result.save(os.path.join(out_dir, os.path.basename(path)))
+    return [(int(box.cls[0]), [round(v, 2) for v in box.xyxy[0].tolist()])
+            for box in result.boxes]
 
-        detections = results[0].boxes
-        det_list = []
 
-        for box in detections:
-            cls_id = int(box.cls[0])
-            x1, y1, x2, y2 = box.xyxy[0].tolist()
-            coords = [round(x1, 2), round(y1, 2), round(x2, 2), round(y2, 2)]
+def build_report(module, detections, skipped):
+    counts = defaultdict(int)
+    by_class = defaultdict(lambda: defaultdict(list))
+    for img, found in detections.items():
+        for cls_id, box in found:
+            counts[cls_id] += 1
+            by_class[cls_id][img].append(box)
 
-            det_list.append((cls_id, coords))
-            class_counts[cls_id] += 1
-            class_to_images[cls_id].append((img_name, coords))
+    lines = [
+        "MODULE REPORT",
+        f"Module ID: {module}",
+        f"Total images: {len(detections)}",
+        f"Total detections: {sum(counts.values())}",
+        f"Skipped images: {len(skipped)}",
+        "",
+        "Class Counts:",
+    ]
+    lines += [f"  {name}: {counts[cls_id]}" for cls_id, name in CLASS_NAMES.items()]
 
-        detections_by_image[img_name] = det_list
+    lines += ["", "Images with detections:"]
+    for cls_id, name in CLASS_NAMES.items():
+        lines += ["", f"{name}:"]
+        lines += [f"  {img} " + " ".join(str(b) for b in boxes)
+                  for img, boxes in by_class[cls_id].items()] or ["  (none)"]
 
-        print(f"  {img_name}: {len(detections)} detections")
+    lines += ["", "Images with THREE_BONDS overlaps:"]
+    any_overlap = False
+    for img, found in detections.items():
+        overlaps = [f"  three_bonds {tb} overlaps with {CLASS_NAMES[c]} {box}"
+                    for t, tb in found if t == THREE_BONDS
+                    for c, box in found if c != THREE_BONDS and boxes_overlap(tb, box)]
+        if overlaps:
+            any_overlap = True
+            lines += ["", f"{img}:"] + overlaps
+    if not any_overlap:
+        lines.append("  (none)")
 
-    # Run overlap detection
-    overlap_report = boundary_matcher(detections_by_image)
+    lines += ["", "Skipped images (not graded):"]
+    lines += [f"  {img} - {reason}" for img, reason in sorted(skipped.items())] or ["  (none)"]
+    return "\n".join(lines) + "\n"
 
-    # ------------------------------------------------------------
-    # WRITE TEXT REPORT
-    # ------------------------------------------------------------
-    report_path = os.path.join(report_root, "module_report.txt")
 
-    with open(report_path, "w") as f:
-        f.write("MODULE REPORT\n")
-        f.write(f"Module ID: {module_id}\n")
-        f.write(f"Total images: {len(image_paths)}\n")
-        f.write(f"Total detections: {sum(class_counts.values())}\n\n")
+def evaluate_module(module, skipped=None):
+    """Grade one module. `skipped` holds photos that already failed preprocessing.
 
-        f.write("Class Counts:\n")
-        for cls_id, name in CLASS_NAMES.items():
-            f.write(f"  {name}: {class_counts.get(cls_id, 0)}\n")
+    Returns every skipped photo. The report is written last, so an interrupted
+    module has no report and is simply graded again on the next run.
+    """
+    skipped = dict(skipped or {})
+    for name in list_files(os.path.join(PROCESSED_ROOT, module, "Unprocessed")):
+        if name.lower().endswith(".png"):
+            skipped[name] = "name or centre not recognised, see the Unprocessed folder"
+    model = get_model()
+    out_dir = os.path.join(REPORT_ROOT, module)
+    os.makedirs(out_dir, exist_ok=True)
 
-        f.write("\nImages with detections:\n")
-        for cls_id, name in CLASS_NAMES.items():
-            f.write(f"\n{name}:\n")
-            entries = class_to_images.get(cls_id, [])
+    detections = {}
+    for path in sorted(graded_crops(module)):
+        name = os.path.basename(path)
+        try:
+            detections[name] = grade_image(model, path, out_dir)
+        except BadPhoto as e:
+            skipped[name] = str(e)
+        except Exception as e:
+            log.exception("%s: could not grade %s", module, name)
+            skipped[name] = f"{type(e).__name__}: {e}"
 
-            if entries:
-                grouped = defaultdict(list)
-                for img, coords in entries:
-                    grouped[img].append(coords)
+    if not detections:
+        raise RuntimeError("none of its images could be graded, so no report was written")
 
-                for img, coords_list in grouped.items():
-                    f.write(f"  {img}")
-                    for coords in coords_list:
-                        f.write(f" [{coords[0]}, {coords[1]}, {coords[2]}, {coords[3]}]")
-                    f.write("\n")
-            else:
-                f.write("  (none)\n")
-
-        # ------------------------------------------------------------
-        # THREE_BONDS OVERLAP SECTION
-        # ------------------------------------------------------------
-        f.write("\nImages with THREE_BONDS overlaps:\n")
-
-        if overlap_report:
-            for img, overlaps in overlap_report.items():
-                f.write(f"\n{img}:\n")
-                for tb, (cls_id, obox) in overlaps:
-                    f.write(
-                        f"  three_bonds {tb} overlaps with "
-                        f"{CLASS_NAMES[cls_id]} {obox}\n"
-                    )
-        else:
-            f.write("  (none)\n")
-
-    print(f"Text report saved to: {report_path}")
-
-    print("\n--- MODULE REPORT ---")
-    print(f"Module ID: {module_id}")
-    print(f"Annotated images saved to: {report_root}")
-    print("--- END OF REPORT ---")
+    path = report_path(module)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        f.write(build_report(module, detections, skipped))
+    os.replace(path + ".tmp", path)
+    return skipped

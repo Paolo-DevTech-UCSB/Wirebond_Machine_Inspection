@@ -1,45 +1,86 @@
+"""Copy new module folders from the Pi drop folder into the pipeline input folder."""
+import logging
 import os
 import shutil
 
-source_dir = r"C:\Users\hep\Downloads\PiPhotos"
-dest_dir = r"C:\Users\hep\Desktop\Wirebond_Inspector\Input Module Folders"
-text_file_path = r"C:\Users\hep\Desktop\Wirebond_Inspector\photos_list.txt"
+from Folder_to_Report_config import CONFIG, INPUT_ROOT, list_dirs, list_files
+from Image_Preprocessor import existing_crops, crop_name
+
+log = logging.getLogger("wirebond")
+
+SOURCE_DIR = CONFIG["PI_PHOTOS_DIR"]
+HISTORY_FILE = os.path.join(CONFIG["BASE_DIR"], "photos_list.txt")
+PARTIAL_DIR = os.path.join(CONFIG["BASE_DIR"], "_partial_copy")
+
+
+def _copy_file(src, dst):
+    """Copy through a temporary name, so an interrupted copy never looks finished."""
+    tmp = dst + ".tmp"
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
+
+
+def _copy_new_folder(folder):
+    # Built outside the input folder, then renamed into place in one step.
+    partial = os.path.join(PARTIAL_DIR, folder)
+    shutil.rmtree(partial, ignore_errors=True)
+    shutil.copytree(os.path.join(SOURCE_DIR, folder), partial)
+    os.rename(partial, os.path.join(INPUT_ROOT, folder))
+
+
+def _repair_folder(folder):
+    """Fetch photos that arrived late or were cut off by an interrupted copy.
+
+    A photo that has already been cropped is never replaced.
+    """
+    source = list_files(os.path.join(SOURCE_DIR, folder))
+    have = list_files(os.path.join(INPUT_ROOT, folder))
+    differs = [f for f, st in source.items()
+               if f.lower().endswith(".png")
+               and (f not in have or have[f].st_size != st.st_size)]
+    if not differs:
+        return 0
+    crops = existing_crops(folder)
+    wanted = [f for f in differs if crop_name(folder, f) not in crops]
+    for name in wanted:
+        _copy_file(os.path.join(SOURCE_DIR, folder, name),
+                   os.path.join(INPUT_ROOT, folder, name))
+    kept = len(differs) - len(wanted)
+    if kept:
+        log.info("%s: %d photos on the Pi differ from the ones already processed; kept the originals",
+                 folder, kept)
+    return len(wanted)
+
 
 def sync_photo_folders():
-    os.makedirs(dest_dir, exist_ok=True)
+    if not os.path.isdir(SOURCE_DIR):
+        log.warning("Pi photo folder not found, skipping the copy step: %s", SOURCE_DIR)
+        return
+    os.makedirs(INPUT_ROOT, exist_ok=True)
 
-    #Read the historical record of folders (if the file exists)
-    seen_in_history = set()
-    if os.path.exists(text_file_path):
-        with open(text_file_path, 'r') as file:
-            # Read lines and remove empty spaces/newlines
-            seen_in_history = {line.strip() for line in file if line.strip()}
+    seen = set()
+    if os.path.exists(HISTORY_FILE):
+        with open(HISTORY_FILE, encoding="utf-8", errors="replace") as f:
+            seen = {line.strip() for line in f if line.strip()}
 
-    # Get current folders in piphotos
-    pi_folders = [f for f in os.listdir(source_dir) if os.path.isdir(os.path.join(source_dir, f))]
+    added = []
+    for folder in list_dirs(SOURCE_DIR):
+        try:
+            if os.path.isdir(os.path.join(INPUT_ROOT, folder)):
+                fetched = _repair_folder(folder)
+                if fetched:
+                    log.info("%s: fetched %d late or incomplete photos", folder, fetched)
+            elif folder in seen:
+                continue        # copied before, then removed from the input folder on purpose
+            else:
+                _copy_new_folder(folder)
+                added.append(folder)
+            if folder not in seen:
+                with open(HISTORY_FILE, "a", encoding="utf-8") as f:
+                    f.write(folder + "\n")
+        except OSError as e:
+            log.error("Could not copy %s, will retry next run: %s", folder, e)
 
-    added_folders = []
-
-    #Open the text file 
-    with open(text_file_path, 'a') as history_file:
-        for folder in pi_folders:
-                
-            # Compare PiPhotos with the list
-            if folder not in seen_in_history:
-                source_folder_path = os.path.join(source_dir, folder)
-                dest_folder_path = os.path.join(dest_dir, folder)
-                
-                # Copy the folder over
-                if not os.path.exists(dest_folder_path):
-                    shutil.copytree(source_folder_path, dest_folder_path)
-                
-                # Append to the list and update active memory
-                history_file.write(folder + '\n')
-                seen_in_history.add(folder) 
-                added_folders.append(folder)
-
-
-    # The single print command
-    print(f"New folders added: {', '.join(added_folders)}" if added_folders else "No new folders were added.")
-
-sync_photo_folders()
+    if os.path.isdir(PARTIAL_DIR) and not os.listdir(PARTIAL_DIR):
+        os.rmdir(PARTIAL_DIR)
+    log.info("New folders copied: %s", ", ".join(added) if added else "none")
