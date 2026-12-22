@@ -14,7 +14,8 @@ import Text_Report
 from copying_photo_folders import sync_photo_folders
 from Folder_to_Report_config import CONFIG, INPUT_ROOT, PROCESSED_ROOT, REPORT_ROOT, list_dirs
 from Image_Preprocessor import preprocess_module
-from Module_Reports_Singles import evaluate_module, get_model, needs_grading
+from Module_Reports_Singles import evaluate_module, get_model, needs_grading, plan_module
+from Progress import SECONDS_MODEL_LOAD, ConsoleHandler, Progress, clock_after, format_time
 
 log = logging.getLogger("wirebond")
 
@@ -25,7 +26,7 @@ def setup_logging():
     file_handler = RotatingFileHandler(os.path.join(CONFIG["BASE_DIR"], "pipeline.log"),
                                        maxBytes=2_000_000, backupCount=3, encoding="utf-8")
     file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-    console = logging.StreamHandler(sys.stdout)
+    console = ConsoleHandler(sys.stdout)
     console.setFormatter(logging.Formatter("%(message)s"))
     log.setLevel(logging.INFO)
     log.handlers[:] = [file_handler, console]
@@ -40,26 +41,66 @@ def run_step(name, step):
         log.exception("%s failed, carrying on", name)
 
 
+def plan_work():
+    """Look at every module once. Returns ({module: (to_crop, to_grade)}, {module: error})."""
+    work, failed = {}, {}
+    for module in sorted(set(list_dirs(INPUT_ROOT)) | set(list_dirs(PROCESSED_ROOT))):
+        try:
+            to_crop, to_grade = plan_module(module)
+            if to_crop or to_grade:
+                work[module] = (to_crop, to_grade)
+        except Exception as e:
+            log.exception("%s: could not be checked", module)
+            failed[module] = f"{type(e).__name__}: {e}"
+    return work, failed
+
+
 def process_modules():
     """Returns ({module: {photo: reason}}, {module: error})."""
-    bad_photos, failed = {}, {}
-    modules = sorted(set(list_dirs(INPUT_ROOT)) | set(list_dirs(PROCESSED_ROOT)))
-    for module in modules:
-        start = time.time()
-        try:
-            made, skipped = preprocess_module(module)
-            if skipped:
-                bad_photos[module] = skipped
-            if needs_grading(module):
-                log.info("%s: %d new crops, grading...", module, made)
-                get_model_or_exit()
-                skipped = evaluate_module(module, skipped)
+    log.info("Checking which modules need work...")
+    work, failed = plan_work()
+    bad_photos = {}
+    progress = Progress(work)
+    to_grade = {m: grade for m, (_, grade) in work.items() if grade}
+    if to_grade:
+        estimate = progress.eta() + SECONDS_MODEL_LOAD
+        log.info("\nModules to grade: %d. Photos: %d to crop, %d to grade", len(to_grade),
+                 sum(crop for crop, _ in work.values()), sum(to_grade.values()))
+        log.info("Estimated time: about %s (done around %s)\n",
+                 format_time(estimate), clock_after(estimate))
+        log.info("Loading the model...")
+        get_model_or_exit()
+    else:
+        log.info("Nothing new to grade.")
+
+    console = next((h for h in log.handlers if isinstance(h, ConsoleHandler)), None)
+    if console:
+        console.progress = progress
+    progress.start()
+    try:
+        for module in work:
+            start = time.time()
+            progress.begin_module(module)
+            try:
+                made, skipped = preprocess_module(module, progress.cropped)
                 if skipped:
                     bad_photos[module] = skipped
-                log.info("%s: done in %.0f s", module, time.time() - start)
-        except Exception as e:
-            log.exception("%s: failed, moving on to the next module", module)
-            failed[module] = f"{type(e).__name__}: {e}"
+                if needs_grading(module):
+                    skipped = evaluate_module(module, skipped, progress.graded)
+                    if skipped:
+                        bad_photos[module] = skipped
+                    log.info("%s: %d new crops, done in %s", module, made,
+                             format_time(time.time() - start))
+            except Exception as e:
+                log.exception("%s: failed, moving on to the next module", module)
+                failed[module] = f"{type(e).__name__}: {e}"
+            progress.end_module()
+    finally:
+        progress.clear()
+        if console:
+            console.progress = None
+    if to_grade:
+        log.info("Grading finished in %s", format_time(time.time() - progress.started))
     return bad_photos, failed
 
 

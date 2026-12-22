@@ -6,7 +6,7 @@ What it does, one module at a time:
   3. Module_Reports_Singles.py   runs the YOLO model and writes module_report.txt
   4. Text_Report.py              prints the overview table
   5. analyzing_ML_photos.py      copies images with possible defects to Images_To_Review
-Fast_Folder_to_Report.py runs these steps. All folders and the model path are in Folder_to_Report_config.py.
+Fast_Folder_to_Report.py runs these steps. Progress.py draws the progress bar and time estimate. All folders and the model path are in Folder_to_Report_config.py.
 
 - Bad photos are skipped, listed at the end of the run and in the module's report. Re-send a good copy and
   run again: the module is graded again with it.

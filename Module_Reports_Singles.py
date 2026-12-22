@@ -5,8 +5,9 @@ from collections import defaultdict
 from functools import lru_cache
 
 from Folder_to_Report_config import (CLASS_NAMES, CONFIG, PROCESSED_ROOT, REPORT_NAME,
-                                     REPORT_ROOT, list_files)
-from Image_Preprocessor import BadPhoto, load_photo
+                                     REPORT_ROOT, list_files, move_into_place)
+from Image_Preprocessor import (BadPhoto, classify_from_filename, is_usable, load_photo,
+                                photos_to_crop)
 
 log = logging.getLogger("wirebond")
 
@@ -46,6 +47,19 @@ def needs_grading(module):
     if not os.path.isfile(report_path(module)):
         return True
     return max(st.st_mtime for st in crops.values()) > os.path.getmtime(report_path(module))
+
+
+def plan_module(module):
+    """(photos_to_crop, photos_to_grade) for this module; (0, 0) means nothing to do."""
+    todo = photos_to_crop(module)
+    if not needs_grading(module):
+        if not todo:
+            return 0, 0
+        # A finished module is graded again only if one of the new photos is usable.
+        if os.path.isfile(report_path(module)) and not any(is_usable(module, f) for f in todo):
+            return len(todo), 0
+    new = sum(classify_from_filename(f) in CONFIG["GRADED_FOLDERS"] for f in todo)
+    return len(todo), len(graded_crops(module)) + new
 
 
 def boxes_overlap(a, b):
@@ -103,7 +117,7 @@ def build_report(module, detections, skipped):
     return "\n".join(lines) + "\n"
 
 
-def evaluate_module(module, skipped=None):
+def evaluate_module(module, skipped=None, on_photo=lambda: None):
     """Grade one module. `skipped` holds photos that already failed preprocessing.
 
     Returns every skipped photo. The report is written last, so an interrupted
@@ -127,6 +141,8 @@ def evaluate_module(module, skipped=None):
         except Exception as e:
             log.exception("%s: could not grade %s", module, name)
             skipped[name] = f"{type(e).__name__}: {e}"
+        finally:
+            on_photo()
 
     if not detections:
         raise RuntimeError("none of its images could be graded, so no report was written")
@@ -134,5 +150,5 @@ def evaluate_module(module, skipped=None):
     path = report_path(module)
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         f.write(build_report(module, detections, skipped))
-    os.replace(path + ".tmp", path)
+    move_into_place(path + ".tmp", path)
     return skipped

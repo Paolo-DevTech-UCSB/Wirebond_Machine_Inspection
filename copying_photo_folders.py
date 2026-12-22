@@ -3,7 +3,7 @@ import logging
 import os
 import shutil
 
-from Folder_to_Report_config import CONFIG, INPUT_ROOT, list_dirs, list_files
+from Folder_to_Report_config import CONFIG, INPUT_ROOT, list_dirs, list_files, move_into_place
 from Image_Preprocessor import existing_crops, crop_name
 
 log = logging.getLogger("wirebond")
@@ -17,7 +17,7 @@ def _copy_file(src, dst):
     """Copy through a temporary name, so an interrupted copy never looks finished."""
     tmp = dst + ".tmp"
     shutil.copy2(src, tmp)
-    os.replace(tmp, dst)
+    move_into_place(tmp, dst)
 
 
 def _copy_new_folder(folder):
@@ -25,7 +25,7 @@ def _copy_new_folder(folder):
     partial = os.path.join(PARTIAL_DIR, folder)
     shutil.rmtree(partial, ignore_errors=True)
     shutil.copytree(os.path.join(SOURCE_DIR, folder), partial)
-    os.rename(partial, os.path.join(INPUT_ROOT, folder))
+    move_into_place(partial, os.path.join(INPUT_ROOT, folder))
 
 
 def _repair_folder(folder):

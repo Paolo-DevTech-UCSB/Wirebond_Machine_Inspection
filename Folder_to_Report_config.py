@@ -1,5 +1,6 @@
 """All paths and settings for the wirebond pipeline live here."""
 import os
+import time
 
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -39,6 +40,17 @@ PROCESSED_ROOT = os.path.join(CONFIG["BASE_DIR"], CONFIG["PROCESSED_DIR"])
 REPORT_ROOT = os.path.join(CONFIG["BASE_DIR"], CONFIG["REPORT_DIR"])
 REVIEW_ROOT = os.path.join(CONFIG["BASE_DIR"], CONFIG["REVIEW_DIR"])
 REPORT_NAME = "module_report.txt"
+
+
+def move_into_place(src, dst):
+    """Rename src to dst. Virus scanners can lock new files for a moment, so retry for about 5 s."""
+    for attempt in range(10):
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.5)
 
 
 def list_dirs(root):

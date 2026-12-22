@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from Folder_to_Report_config import CONFIG, INPUT_ROOT, PROCESSED_ROOT, list_dirs, list_files
+from Folder_to_Report_config import CONFIG, INPUT_ROOT, PROCESSED_ROOT, list_dirs, list_files, move_into_place
 
 log = logging.getLogger("wirebond")
 
@@ -219,15 +219,35 @@ def _save_crop(img, folder, name):
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, name)
     img.save(path + ".tmp", format="PNG")
-    os.replace(path + ".tmp", path)     # a half-written crop never gets the real name
+    move_into_place(path + ".tmp", path)     # a half-written crop never gets the real name
 
 
-def preprocess_module(module):
-    """Crop every photo that has no crop yet. Returns (crops_made, {photo: reason_skipped})."""
+def raw_photos(module):
+    return sorted(f for f in list_files(os.path.join(INPUT_ROOT, module)) if f.lower().endswith(".png"))
+
+
+def photos_to_crop(module):
+    photos = raw_photos(module)
+    done = existing_crops(module) if photos else set()
+    return [f for f in photos if crop_name(module, f) not in done]
+
+
+def is_usable(module, name):
+    try:
+        load_photo(os.path.join(INPUT_ROOT, module, name))
+        return True
+    except BadPhoto:
+        return False
+
+
+def preprocess_module(module, on_photo=lambda: None):
+    """Crop every photo that has no crop yet. Returns (crops_made, {photo: reason_skipped}).
+
+    on_photo is called after each photo, for the progress bar.
+    """
     raw_dir = os.path.join(INPUT_ROOT, module)
-    photos = sorted(f for f in list_files(raw_dir) if f.lower().endswith(".png"))
-    done = existing_crops(module)
-    todo = [f for f in photos if crop_name(module, f) not in done]
+    photos = raw_photos(module)
+    todo = photos_to_crop(module)
     if not todo:
         return 0, {}
 
@@ -242,6 +262,8 @@ def preprocess_module(module):
         except Exception as e:
             log.exception("%s: unexpected problem with %s", module, name)
             return name, f"{type(e).__name__}: {e}"
+        finally:
+            on_photo()
 
     with ThreadPoolExecutor(WORKERS) as pool:
         center = None

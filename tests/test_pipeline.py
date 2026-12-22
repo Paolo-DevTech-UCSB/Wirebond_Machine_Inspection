@@ -19,6 +19,7 @@ import analyzing_ML_photos
 import Fast_Folder_to_Report as pipeline
 import Module_Reports_Singles as grading
 import Text_Report
+from Progress import Progress, format_time
 from Folder_to_Report_config import INPUT_ROOT, PROCESSED_ROOT, REPORT_ROOT, REVIEW_ROOT
 from Image_Preprocessor import classify_from_filename
 
@@ -139,16 +140,55 @@ class PipelineTest(unittest.TestCase):
         photo(f"{PI}/M2/1_2_3.png")
         real = pipeline.preprocess_module
 
-        def flaky(module):
+        def flaky(module, on_photo):
             if module == "M1":
                 raise OSError("disk problem")
-            return real(module)
+            return real(module, on_photo)
 
         with mock.patch.object(pipeline, "preprocess_module", flaky):
             self.assertEqual(pipeline.main(), 1)
         self.assertEqual(self.stats("M2")["Total images"], 1)
         self.assertEqual(pipeline.main(), 0)
         self.assertEqual(self.stats("M1")["Total images"], 1)
+
+    def test_briefly_locked_folder_is_retried(self):
+        photo(f"{PI}/M1/1_2_3.png")
+        real, calls = os.replace, []
+
+        def locked_once(src, dst):
+            calls.append(src)
+            if len(calls) == 1:
+                raise PermissionError("locked")
+            return real(src, dst)
+
+        with mock.patch("os.replace", locked_once):
+            pipeline.main()
+        self.assertEqual(self.stats("M1")["Total images"], 1)
+
+    def test_plan_ignores_finished_modules_with_only_bad_photos(self):
+        photo(f"{PI}/M1/1_2_3.png")
+        photo(f"{PI}/M1/4_5_6.png")
+        cut(f"{PI}/M1/4_5_6.png", 0.5)
+        pipeline.main()
+        self.assertEqual(pipeline.plan_work(), ({"M1": (1, 0)}, {}))
+
+    def test_eta_follows_the_real_speed(self):
+        progress = Progress({"A": (100, 400), "B": (100, 400)})
+        self.assertAlmostEqual(progress.eta(), 218)
+        progress.start()
+        progress.begin_module("A")
+        for _ in range(100):
+            progress.cropped()
+        for _ in range(400):
+            progress.graded()
+        progress.end_module()
+        progress.started -= 218             # took twice as long as expected
+        self.assertGreater(progress.eta(), 180)
+        self.assertLess(progress.eta(), 218)
+        progress.begin_module("B")
+        progress.end_module()               # everything skipped
+        self.assertEqual(progress.eta(), 0)
+        self.assertEqual(format_time(3725), "1 h 02 min")
 
     def test_classify(self):
         for name, expected in {
